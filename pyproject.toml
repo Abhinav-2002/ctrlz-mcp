@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=77.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctrlz-mcp"
+version = "0.1.0"
+description = "Self-hosted Transactional Dry-Run, Snapshot & Rollback Engine ('Ctrl+Z') for AI Agents over MCP, CLI, and Python SDK"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "Abhinav Thakur" }]
+keywords = ["ai-agents", "mcp", "rollback", "undo", "postgres", "sqlite", "safety", "guardrails"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Libraries",
+  "Topic :: Database",
+]
+dependencies = [
+  "sqlglot>=25.0.0",
+  "pydantic>=2.0.0",
+  "mcp>=1.2.0",
+  "click>=8.1.0",
+  "fastapi>=0.115.0",
+  "uvicorn>=0.30.0",
+  "httpx>=0.27.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Abhinav-2002/ctrlz-mcp"
+Repository = "https://github.com/Abhinav-2002/ctrlz-mcp"
+Issues = "https://github.com/Abhinav-2002/ctrlz-mcp/issues"
+Documentation = "https://github.com/Abhinav-2002/ctrlz-mcp/tree/main/docs"
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2.0"]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.24.0"]
+release = ["build>=1.2.0", "twine>=5.0.0"]
+
+[project.scripts]
+ctrlz = "ctrlz.cli.main:cli"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

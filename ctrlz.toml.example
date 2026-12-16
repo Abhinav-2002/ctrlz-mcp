@@ -1,0 +1,25 @@
+# CtrlZ Transactional MCP Policy Configuration (Example)
+# Copy to ctrlz.toml and adjust for your environment.
+
+[database]
+dialect = "sqlite"                  # "sqlite" or "postgres"
+dsn = "./app.db"                    # SQLite path or postgresql://user:pass@host:5432/db
+journal_path = "./.ctrlz/journal.db" # MUST be stored separately from the target DB!
+
+[policy]
+read_only = false                   # True = block all mutations globally
+allow_ddl = false                   # Block CREATE/DROP/ALTER/TRUNCATE
+allow_multi_statement = false       # Reject stacked queries (e.g. "SELECT 1; DROP TABLE x;")
+allow_unbounded_write = false       # Reject UPDATE/DELETE missing WHERE or with tautologies (WHERE 1=1)
+allow_without_pk = false            # Fail closed on PK-less WITHOUT ROWID tables
+block_on_triggers = true            # Refuse mutations on tables with DB triggers (hidden side effects)
+max_rows_auto_approve = 10          # Mutations affecting > 10 rows require dry-run + signed plan_token
+max_rows_hard_limit = 500           # Mutations affecting > 500 rows are hard denied
+max_writes_per_run = 25             # Circuit breaker per agent run_id
+plan_ttl_seconds = 300              # Approval token expiry (5 minutes)
+blocked_tables = [
+  "schema_migrations",
+  "alembic_version",
+  "audit_logs",
+  "secrets",
+]
