@@ -15,7 +15,7 @@ All copy below is ready to paste when you publish. Media assets live in [`../ass
 >
 > So I built **CtrlZ (`ctrlz-mcp`)** — an open-source, self-hosted **"Ctrl+Z" transactional firewall and 1-click undo layer** for AI agents (MCP, CLI & Python SDK).
 >
-> Here is what happens in the 26-second video below:
+> Here is what happens in the 70-second video below:
 > 1. An autonomous run executes `DELETE FROM customers WHERE id = 1`
 > 2. CtrlZ traverses the foreign-key graph **before** running the query and snapshots all 6 linked rows across 4 tables (`customers`, `orders`, `order_items`, and `audit_notes`)
 > 3. Destructive commands like `DROP TABLE` and `DELETE WHERE 1=1` fail closed at the SQL AST firewall (`sqlglot`)
