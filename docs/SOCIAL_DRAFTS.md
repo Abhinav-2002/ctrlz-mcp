@@ -43,6 +43,52 @@ All copy below is ready to paste when you publish. Media assets live in [`../ass
 > ```
 > Works with Claude Code, Cursor, Antigravity, Docker, and Python (`SaasCtrlZEngine` for Stripe & HubSpot included).
 
+- **Verified Live Launch Post:** `https://www.linkedin.com/feed/update/urn:li:activity:7539166968017469440/`
+
+---
+
+## 1B. LinkedIn Follow-Up Post (3 SQL & Rollback Puzzles — Attach `assets/screenshot-firewall-block.png`)
+
+*Scheduled for Friday, December 18, 2026 at 10:00 AM IST.*
+
+> 3 SQL & Rollback Puzzles that break naive AI agent guardrails 🧩
+>
+> Yesterday I open-sourced CtrlZ (`ctrlz-mcp`), a self-hosted SQL firewall & 1-click "Ctrl+Z" rollback proxy for MCP agents. While hardening it against rogue agent loops, we had to solve 3 nasty edge cases where prompt rules and regex filters fail completely.
+>
+> How many of these would your current agent setup catch?
+>
+> 🔹 Level 1 — The Tautology Bypass
+> A regex filter blocks `DROP TABLE` and `WHERE 1=1`.
+> So an agent writes:
+> `DELETE FROM customers WHERE NOT (1=2);`
+> Or `WHERE NULL IS NULL`.
+> Naive string checks let it straight through—wiping the whole table.
+> ✅ CtrlZ parses every query with `sqlglot` and runs three-valued constant folding to fail closed before execution.
+>
+> 🔹 Level 2 — The Trojan "Read" & Silent Overwrite
+> Looks like a harmless `SELECT`, right?
+> `WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d;`
+> Or an upsert like `INSERT OR REPLACE` / `ON CONFLICT DO UPDATE` that silently overwrites live rows without running `UPDATE` or `DELETE`.
+> ✅ CtrlZ inspects the full AST for mutating CTEs and silent upsert overwrites and rejects them at parse time.
+>
+> 🔹 Level 3 — The Cascade + Human-Edit Race
+> An agent runs `DELETE FROM customers WHERE id = 1`, cascading across `orders`, `order_items`, and `audit_notes` (`ON DELETE CASCADE` + `SET NULL`).
+> Two minutes later, a human edits one surviving row—and then you click **Undo**.
+> How do you restore all 4 tables in topological parent-to-child order *without* clobbering the human's edit?
+> ✅ CtrlZ snapshots the full FK graph inside a transaction, hashes every row with SHA-256, and lets you enforce `ABORT`, `SKIP_CONFLICTS`, or `FORCE` at rollback time.
+>
+> You can test all 3 levels interactively in your browser in 10 seconds:
+> ```bash
+> git clone https://github.com/Abhinav-2002/ctrlz-mcp.git
+> cd ctrlz-mcp && pip install -e ".[dev]" && ctrlz demo --ui
+> ```
+>
+> GitHub: https://github.com/Abhinav-2002/ctrlz-mcp
+>
+> Which database edge case or SaaS rollback trap would be "Level 4" in your stack? Drop it in the comments 👇
+>
+> `#AIAgents #MCP #PostgreSQL #OpenSource #SQL #DevTools #AIEngineering`
+
 ---
 
 ## 2. LinkedIn 7-Slide Carousel Copy
@@ -95,6 +141,18 @@ All copy below is ready to paste when you publish. Media assets live in [`../ass
   >
   > Try the visual sandbox UI locally in 10 seconds: `ctrlz demo --ui`
   > GitHub: https://github.com/Abhinav-2002/ctrlz-mcp
+
+### 4B. Verified Reddit Community Eligibility Audit (Audited Dec 18, 2026 on `u/Even-Koala4027`, 15 Karma)
+
+| Subreddit | Members | Status | Verified Rules & Guidance |
+| :--- | :---: | :--- | :--- |
+| **`r/mcp`** | ~135K | **ELIGIBLE (#1 Best Fit)** | Self-promotion allowed with clear authorship disclosure; use **`showcase`** flair; video/images enabled (`ctrlz-demo.mp4`); no karma `>15` or account-age blocker. |
+| **`r/SideProject`** | ~944K | **ELIGIBLE (#2 Fit)** | No karma `>15` blocker; videos enabled (`allow_videos: true`, `allow_images: false`); follow title format `[Project name] - [Short description]`. |
+| **`r/LocalLLaMA`** | — | **BORDERLINE** | No karma `>15` blocker and videos allowed, but must frame specifically around local/open-weight LLM agents + respect `<10%` self-promo ratio. |
+| **`r/ClaudeCoding`** | — | **BORDERLINE** | Restricted specifically to Claude Code / Claude model / Claude CLI coding workflows; videos allowed. |
+| **`r/ClaudeAI`** | 2.3M | **BLOCKED (Feed)** | **Rule 7** requires **`OP karma > 100`** for feed posts + detailed breakdown of how Claude helped build it (weekly pinned showcase thread available instead). |
+| **`r/Python`** | — | **BLOCKED** | Rule 1 bans AI/API wrapper showcases outside dedicated threads; Rule 5 forbids video (`text` only); Rule 11 mandates strict section headings. |
+| **`r/opensource`** | ~409K | **FILTERED / DO NOT REPOST** | Text/link only (`allow_videos: false`). Public rules allow OSI (`Apache-2.0`) projects under `Promotional` flair, but AutoModerator immediately filtered a test post referencing `Claude Code` as off-topic and explicitly warns not to resubmit. |
 
 ---
 
