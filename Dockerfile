@@ -17,12 +17,11 @@ RUN pip install --no-cache-dir ".[postgres]" \
 
 USER ctrlz
 
-ENV CTRLZ_JOURNAL=/data/.ctrlz/journal.db
+ENV CTRLZ_DIALECT=sqlite \
+    CTRLZ_DSN=/data/sandbox.db \
+    CTRLZ_JOURNAL=/data/.ctrlz/journal.db
 
 EXPOSE 8787
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/api/health', timeout=3)" || exit 1
-
 ENTRYPOINT ["ctrlz"]
-CMD ["--help"]
+CMD ["mcp"]
