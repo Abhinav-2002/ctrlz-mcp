@@ -38,7 +38,11 @@ Meanwhile, existing recovery tools all leave a clear gap:
 ## 60-Second Interactive Quickstart
 
 ```bash
-# 1. Clone and install locally (PyPI Trusted Publishing workflow included for releases)
+# 1. Quick install directly from GitHub (or clone for dev)
+pip install "git+https://github.com/Abhinav-2002/ctrlz-mcp.git"
+# (Or: uvx --from git+https://github.com/Abhinav-2002/ctrlz-mcp.git ctrlz demo --ui)
+
+# Or clone locally for development:
 git clone https://github.com/Abhinav-2002/ctrlz-mcp.git
 cd ctrlz-mcp
 pip install -e ".[dev]"
@@ -132,6 +136,12 @@ crm_proxy.undo_run("crm_1")
 | **Stripe & HubSpot SaaS Connectors** | Passed | Deterministic `httpx.MockTransport` suites verifying blocks, idempotency, HMAC approvals & LIFO undo |
 | **MCP Wire Protocol, CLI & Web UI** | Passed | Real `stdio_client` subprocess MCP session, Click CLI env/alias tests, XSS-escaped light UI |
 | **PostgreSQL 16 Live Integration** | Suite + CI template ready | `GENERATED ALWAYS AS IDENTITY`, stored columns, cascades, `UPDATE ... FROM`, conflicts (`tests/test_postgres_integration.py`, activate [ci.yml](docs/ci-workflows/ci.yml) in `.github/workflows/`) |
+
+---
+
+## Try Online on Glama MCP Directory
+
+Browse CtrlZ's 6 MCP tools (`db_schema`, `db_query`, `db_plan`, `db_approve`, `db_undo`, `db_history`), inspect its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) via the [Glama MCP Server Directory](https://glama.ai/mcp/servers).
 
 ---
 
