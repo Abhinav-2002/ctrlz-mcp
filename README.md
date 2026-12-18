@@ -141,7 +141,9 @@ crm_proxy.undo_run("crm_1")
 
 ## Try Online on Glama MCP Directory
 
-Browse CtrlZ's 6 MCP tools (`db_schema`, `db_query`, `db_plan`, `db_approve`, `db_undo`, `db_history`), inspect its quality score, or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector) via the [Glama MCP Server Directory](https://glama.ai/mcp/servers).
+[![Abhinav-2002/ctrlz-mcp MCP server](https://glama.ai/mcp/servers/Abhinav-2002/ctrlz-mcp/badges/score.svg)](https://glama.ai/mcp/servers/Abhinav-2002/ctrlz-mcp)
+
+Browse CtrlZ's 6 MCP tools (`db_schema`, `db_query`, `db_plan`, `db_approve`, `db_undo`, `db_history`), inspect its quality score on [Glama MCP Server Directory](https://glama.ai/mcp/servers/Abhinav-2002/ctrlz-mcp), or test the server online using [MCP Inspector](https://glama.ai/mcp/inspector).
 
 ---
 
