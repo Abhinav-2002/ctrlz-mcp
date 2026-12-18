@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import Annotated, Literal
+
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
 try:
     from mcp.server.mcpserver import MCPServer as _ServerClass
@@ -18,13 +21,42 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
 from ..core.types import ConflictPolicy, redact_dsn
 from ..engine.orchestrator import CtrlZEngine
 
+_SERVER_INSTRUCTIONS = (
+    "CtrlZ is a fail-closed SQL AST firewall, zero-side-effect dry-run gateway, and "
+    "1-click LIFO rollback ('Ctrl+Z') proxy for PostgreSQL and SQLite databases. "
+    "Always inspect tables with db_schema first, preview risky writes with db_plan, "
+    "execute safe queries with db_query (providing a consistent run_id per task), "
+    "approve paused plans with db_approve using the single-use HMAC plan_token, "
+    "and recover mistakes via db_undo or audit via db_history."
+)
+
 
 def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     if not _MCP_V2:
         Settings.model_rebuild()
-    mcp = _ServerClass(name)
+    server_kwargs: dict[str, object] = {"instructions": _SERVER_INSTRUCTIONS}
+    if _MCP_V2:
+        server_kwargs.update(
+            {
+                "title": "CtrlZ MCP Server",
+                "description": (
+                    "Self-hosted transactional SQL AST firewall, dry-run diff gateway, "
+                    "and 1-click Ctrl+Z rollback proxy for PostgreSQL and SQLite."
+                ),
+                "website_url": "https://github.com/Abhinav-2002/ctrlz-mcp",
+            }
+        )
+    mcp = _ServerClass(name, **server_kwargs)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Inspect Database Schema",
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        )
+    )
     def db_schema() -> str:
         """Inspect target database tables, primary keys, generated columns, triggers, and FK cascades."""
         try:
@@ -33,8 +65,19 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
         except Exception as exc:
             return json.dumps({"error": redact_dsn(str(exc))})
 
-    @mcp.tool()
-    def db_query(sql: str, run_id: str | None = None) -> str:
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Execute Guarded SQL Query",
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=False,
+            open_world_hint=False,
+        )
+    )
+    def db_query(
+        sql: Annotated[str, Field(description="Single SQL statement to analyze and execute through CtrlZ's AST firewall.")],
+        run_id: Annotated[str | None, Field(description="Optional agent run identifier grouping related writes for 1-click run undo.")] = None,
+    ) -> str:
         """Execute a SQL statement through CtrlZ's AST firewall, snapshot engine, and audit journal.
 
         - Read queries (SELECT) run directly.
@@ -45,23 +88,55 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
         res = engine.execute(sql, run_id=run_id, force_dry_run=False)
         return res.model_dump_json(indent=2)
 
-    @mcp.tool()
-    def db_plan(sql: str, run_id: str | None = None) -> str:
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Dry-Run SQL Mutation Plan",
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        )
+    )
+    def db_plan(
+        sql: Annotated[str, Field(description="Single SQL write statement to dry-run inside a rolled-back SAVEPOINT/transaction.")],
+        run_id: Annotated[str | None, Field(description="Optional agent run identifier associated with this previewed plan.")] = None,
+    ) -> str:
         """Dry-run a SQL mutation with zero database side effects and mint a single-use plan_token."""
         res = engine.execute(sql, run_id=run_id, force_dry_run=True)
         return res.model_dump_json(indent=2)
 
-    @mcp.tool()
-    def db_approve(plan_token: str) -> str:
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Approve Dry-Run Plan Token",
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=False,
+            open_world_hint=False,
+        )
+    )
+    def db_approve(
+        plan_token: Annotated[str, Field(description="Single-use HMAC approval token returned by db_query or db_plan.")],
+    ) -> str:
         """Approve and atomically execute a dry-run plan using its single-use HMAC plan_token."""
         res = engine.approve(plan_token)
         return res.model_dump_json(indent=2)
 
-    @mcp.tool()
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Undo Action or Agent Run",
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        )
+    )
     def db_undo(
-        action_id: str | None = None,
-        run_id: str | None = None,
-        conflict_policy: Literal["ABORT", "SKIP_CONFLICTS", "FORCE"] = "ABORT",
+        action_id: Annotated[str | None, Field(description="Specific action ID to roll back (mutually exclusive with run_id).")] = None,
+        run_id: Annotated[str | None, Field(description="Agent run identifier whose actions should all be rolled back in LIFO order.")] = None,
+        conflict_policy: Annotated[
+            Literal["ABORT", "SKIP_CONFLICTS", "FORCE"],
+            Field(description="How to handle rows edited by humans after the agent write: ABORT, SKIP_CONFLICTS, or FORCE."),
+        ] = "ABORT",
     ) -> str:
         """Roll back a single action_id or an entire agent run_id in LIFO topological order."""
         policy = ConflictPolicy(conflict_policy)
@@ -73,8 +148,19 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
             return json.dumps({"status": "ERROR", "message": "Provide either action_id or run_id."})
         return res.model_dump_json(indent=2)
 
-    @mcp.tool()
-    def db_history(run_id: str | None = None, limit: int = 20) -> str:
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            title="Inspect Audit Journal History",
+            read_only_hint=True,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        )
+    )
+    def db_history(
+        run_id: Annotated[str | None, Field(description="Optional run_id to inspect action diffs; omit to list recent runs and verify SHA-256 chain.")] = None,
+        limit: Annotated[int, Field(description="Maximum number of recent runs to return when run_id is omitted.")] = 20,
+    ) -> str:
         """List recent agent runs or inspect all recorded actions & diffs for a specific run_id."""
         if run_id:
             actions = engine.journal.get_run_actions(run_id, include_rolled_back=True)
