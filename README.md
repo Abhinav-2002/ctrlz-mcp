@@ -2,7 +2,8 @@
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-28_passed_%7C_PG16_suite_included-15803d.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-32_passed_%7C_PG16_suite_included-15803d.svg)](tests/)
+[![Product Hunt](https://img.shields.io/badge/Product%20Hunt-Live%20Today-da552f?logo=producthunt&logoColor=white)](https://www.producthunt.com/products/ctrlz-ctrlz-mcp?launch=ctrlz-ctrlz-mcp)
 
 > **Transactional Dry-Run, Per-Agent Read Scoping, SQL AST Firewall & 1-Click Rollback ("Ctrl+Z") Middleware for AI Agents.**  
 > Self-hosted, VPC-first safety & compliance layer for your **existing** **PostgreSQL**, **SQLite**, **MCP**, **Salesforce**, **Stripe**, and **HubSpot** workflows—with zero database migration and zero third-party credential sharing.
