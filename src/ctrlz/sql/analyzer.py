@@ -213,7 +213,24 @@ class SQLAnalyzer:
             )
 
         stmt = parsed_list[0]
-        referenced = sorted({t.name for t in stmt.find_all(exp.Table) if t.name})
+        cte_names = {c.alias_or_name.lower() for c in stmt.find_all(exp.CTE) if c.alias_or_name}
+        referenced = sorted(
+            {t.name for t in stmt.find_all(exp.Table) if t.name and t.name.lower() not in cte_names}
+        )
+        referenced_columns = sorted({c.name.lower() for c in stmt.find_all(exp.Column) if c.name})
+        column_aliases: dict[str, str] = {}
+        for alias_node in stmt.find_all(exp.Alias):
+            alias_name = (alias_node.alias or "").lower()
+            if not alias_name:
+                continue
+            inner_col = alias_node.this
+            if isinstance(inner_col, exp.Column) and inner_col.name:
+                column_aliases[alias_name] = inner_col.name.lower()
+            else:
+                cols_inside = sorted({c.name.lower() for c in inner_col.find_all(exp.Column) if c.name}) if inner_col is not None else []
+                if cols_inside:
+                    column_aliases[alias_name] = ",".join(cols_inside)
+        has_wildcard_select = any(stmt.find_all(exp.Star))
 
         # Unparsed / raw Command nodes (e.g. PRAGMA, ATTACH, VACUUM, COPY)
         if isinstance(stmt, exp.Command):
@@ -300,6 +317,9 @@ class SQLAnalyzer:
                 reversibility=ReversibilityClass.READ_ONLY,
                 risk=RiskLevel.LOW,
                 referenced_tables=referenced,
+                referenced_columns=referenced_columns,
+                column_aliases=column_aliases,
+                has_wildcard_select=has_wildcard_select,
             )
 
         # Standard DML: INSERT / UPDATE / DELETE
