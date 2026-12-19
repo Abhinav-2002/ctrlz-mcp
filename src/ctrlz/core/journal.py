@@ -101,7 +101,8 @@ class AuditJournal:
                         created_at TEXT NOT NULL,
                         expires_at TEXT NOT NULL,
                         used_at TEXT,
-                        rejected_at TEXT
+                        rejected_at TEXT,
+                        agent_id TEXT
                     );
                     CREATE TABLE IF NOT EXISTS rollbacks (
                         rollback_id TEXT PRIMARY KEY,
@@ -139,6 +140,8 @@ class AuditJournal:
                 pt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(plan_tokens)").fetchall()}
                 if "rejected_at" not in pt_cols:
                     conn.execute("ALTER TABLE plan_tokens ADD COLUMN rejected_at TEXT")
+                if "agent_id" not in pt_cols:
+                    conn.execute("ALTER TABLE plan_tokens ADD COLUMN agent_id TEXT")
                 row = conn.execute("SELECT value FROM meta WHERE key = 'hmac_secret'").fetchone()
                 if row is None:
                     conn.execute(
@@ -411,7 +414,15 @@ class AuditJournal:
                 conn.close()
         return rid
 
-    def create_plan_token(self, *, run_id: str, sql: str, plan_json: str, ttl_seconds: int = 300) -> tuple[str, str]:
+    def create_plan_token(
+        self,
+        *,
+        run_id: str,
+        sql: str,
+        plan_json: str,
+        ttl_seconds: int = 300,
+        agent_id: str | None = None,
+    ) -> tuple[str, str]:
         now = _utcnow()
         exp = now + dt.timedelta(seconds=ttl_seconds)
         sql_hash = sha256_text(sql)
@@ -427,10 +438,10 @@ class AuditJournal:
                 token = f"plan_{nonce}_{sig}"
                 conn.execute(
                     """
-                    INSERT INTO plan_tokens(token, run_id, sql_sha256, sql_text, plan_json, created_at, expires_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO plan_tokens(token, run_id, sql_sha256, sql_text, plan_json, created_at, expires_at, agent_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (token, run_id, sql_hash, sql, plan_json, _iso(now), _iso(exp)),
+                    (token, run_id, sql_hash, sql, plan_json, _iso(now), _iso(exp), agent_id),
                 )
                 return token, _iso(exp)
             finally:

@@ -389,3 +389,40 @@ def test_inventory_tamper_detection_compliance_exports_and_ui(tmp_path: Path):
     ok, errs = journal.verify_integrity()
     assert ok is False
     assert any("access_event" in e for e in errs)
+
+
+def test_approve_preserves_originating_agent_id_under_strict_registration(tmp_path: Path):
+    """Manual verification regression: approving a pending plan preserves the originating agent_id."""
+    db = _make_sql_db(tmp_path)
+    journal = AuditJournal(tmp_path / "journal.db")
+    policy = PolicyConfig(
+        require_registered_agent=True,
+        max_rows_auto_approve=1,
+        agents={
+            "ops-agent": AgentScopePolicy(read_only=False, allowed_tables=["customers"]),
+        },
+    )
+    engine = CtrlZEngine(SQLiteConnector(db), journal, policy=policy)
+
+    # Triggers approval (2 rows > max_rows_auto_approve=1) under registered ops-agent
+    res_plan = engine.execute(
+        "UPDATE customers SET balance_cents = 0 WHERE id IN (1, 2)",
+        run_id="r_strict",
+        agent_id="ops-agent",
+    )
+    assert res_plan.status == "NEEDS_APPROVAL"
+    assert res_plan.plan and res_plan.plan.plan_token
+
+    # Human approves without re-specifying agent_id -> MUST inherit ops-agent, NOT fail as unregistered default-agent
+    res_exec = engine.approve(res_plan.plan.plan_token)
+    assert res_exec.status == "EXECUTED"
+    assert res_exec.agent_id == "ops-agent"
+    assert res_exec.affected_rows == 2
+
+    inv = journal.get_connector_inventory()
+    assert len(inv) == 1
+    assert inv[0].agent_id == "ops-agent"
+    assert inv[0].write_count == 1
+    assert inv[0].approval_count == 1
+    ok, errs = journal.verify_integrity()
+    assert ok is True, errs

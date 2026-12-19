@@ -338,6 +338,7 @@ class CtrlZEngine:
                 sql=sql,
                 plan_json=plan.model_dump_json(),
                 ttl_seconds=self.policy.plan_ttl_seconds,
+                agent_id=aid,
             )
             plan.requires_approval = True
             plan.plan_token = token
@@ -434,7 +435,7 @@ class CtrlZEngine:
         return self.execute(
             row["sql_text"],
             run_id=row["run_id"],
-            agent_id=agent_id,
+            agent_id=agent_id or row.get("agent_id"),
             approve_token=plan_token,
             force_dry_run=False,
         )
