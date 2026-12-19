@@ -77,15 +77,16 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     def db_query(
         sql: Annotated[str, Field(description="Single SQL statement to analyze and execute through CtrlZ's AST firewall.")],
         run_id: Annotated[str | None, Field(description="Optional agent run identifier grouping related writes for 1-click run undo.")] = None,
+        agent_id: Annotated[str | None, Field(description="Optional agent identity (e.g. 'support-bot') for per-agent read scoping and connector inventory.")] = None,
     ) -> str:
-        """Execute a SQL statement through CtrlZ's AST firewall, snapshot engine, and audit journal.
+        """Execute a SQL statement through CtrlZ's AST firewall, per-agent read scope, snapshot engine, and audit journal.
 
-        - Read queries (SELECT) run directly.
+        - Read queries (SELECT) obey per-agent table/column scopes, PII masking, and row limits.
         - Safe writes within auto-approve limits are snapshotted atomically and executed.
         - Risky/large writes return NEEDS_APPROVAL with a diff and single-use plan_token.
         - Stacked queries, DDL, mutating CTEs, and unbounded DELETE/UPDATEs are denied.
         """
-        res = engine.execute(sql, run_id=run_id, force_dry_run=False)
+        res = engine.execute(sql, run_id=run_id, agent_id=agent_id, force_dry_run=False)
         return res.model_dump_json(indent=2)
 
     @mcp.tool(
@@ -100,9 +101,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     def db_plan(
         sql: Annotated[str, Field(description="Single SQL write statement to dry-run inside a rolled-back SAVEPOINT/transaction.")],
         run_id: Annotated[str | None, Field(description="Optional agent run identifier associated with this previewed plan.")] = None,
+        agent_id: Annotated[str | None, Field(description="Optional agent identity for scope checks and audit attribution.")] = None,
     ) -> str:
         """Dry-run a SQL mutation with zero database side effects and mint a single-use plan_token."""
-        res = engine.execute(sql, run_id=run_id, force_dry_run=True)
+        res = engine.execute(sql, run_id=run_id, agent_id=agent_id, force_dry_run=True)
         return res.model_dump_json(indent=2)
 
     @mcp.tool(

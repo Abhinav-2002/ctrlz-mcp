@@ -1,11 +1,13 @@
-"""CtrlZEngine: AST analysis -> policy -> dry-run -> atomic snapshot+mutate -> conflict-safe undo."""
+"""CtrlZEngine: AST analysis -> per-agent read/write policy -> dry-run -> atomic snapshot+mutate -> conflict-safe undo."""
 
 from __future__ import annotations
+
+import os
 
 from ..connectors.base import SQLConnector
 from ..connectors.fk_graph import cascade_descendants
 from ..core.journal import AuditJournal
-from ..core.policy import PolicyAction, PolicyConfig, PolicyEvaluator
+from ..core.policy import PolicyAction, PolicyConfig, PolicyEvaluator, mask_rows
 from ..core.types import (
     ConflictDetail,
     ConflictPolicy,
@@ -33,6 +35,10 @@ class CtrlZEngine:
         self.policy_evaluator = PolicyEvaluator(self.policy)
         self.analyzer = SQLAnalyzer(dialect=connector.dialect)
 
+    @staticmethod
+    def _resolve_agent_id(agent_id: str | None) -> str:
+        return (agent_id or os.environ.get("CTRLZ_AGENT_ID") or "default-agent").strip() or "default-agent"
+
     def schema(self):
         return self.connector.introspect_schema()
 
@@ -41,10 +47,12 @@ class CtrlZEngine:
         sql: str,
         *,
         run_id: str | None = None,
+        agent_id: str | None = None,
         approve_token: str | None = None,
         force_dry_run: bool = False,
     ) -> ExecutionResult:
         rid = self.journal.ensure_run(run_id)
+        aid = self._resolve_agent_id(agent_id)
         analysis = self.analyzer.analyze(sql)
         schema = self.connector.introspect_schema()
 
@@ -54,43 +62,64 @@ class CtrlZEngine:
                 dict.fromkeys(edge.child_table for _d, edge in cascade_descendants(schema, analysis.target_table))
             )
 
+        resources = list(
+            dict.fromkeys(
+                ([analysis.target_table] if analysis.target_table else [])
+                + list(analysis.referenced_tables)
+                + cascade_tables
+            )
+        )
         writes_in_run = self.journal.get_run_write_count(rid)
         pre_decision = self.policy_evaluator.evaluate_pre(
             analysis,
             schema,
             writes_in_run=writes_in_run,
             cascade_tables=cascade_tables,
+            agent_id=aid,
         )
 
         if pre_decision.action == PolicyAction.DENY.value:
+            msg = "; ".join(pre_decision.reasons)
+            self.journal.append_access_event(
+                agent_id=aid,
+                connector=self.connector.dialect,
+                run_id=rid,
+                operation=analysis.operation.value,
+                resources=resources,
+                decision="DENY",
+                reason_codes=pre_decision.reason_codes,
+                summary=msg,
+            )
             return ExecutionResult(
                 status="DENIED",
                 run_id=rid,
+                agent_id=aid,
                 operation=analysis.operation,
                 risk=analysis.risk,
                 reversibility=analysis.reversibility,
-                message="; ".join(pre_decision.reasons),
+                message=msg,
                 reasons=pre_decision.reasons,
             )
 
         if analysis.operation in (SQLOperation.SELECT, SQLOperation.EXPLAIN) and not analysis.has_mutating_cte:
             try:
                 rows = self.connector.execute_read(sql)
-                return ExecutionResult(
-                    status="READ_OK",
-                    run_id=rid,
-                    operation=analysis.operation,
-                    risk=analysis.risk,
-                    reversibility=analysis.reversibility,
-                    rows=rows,
-                    row_count=len(rows),
-                    message=f"Returned {len(rows)} row(s).",
-                )
             except Exception as exc:
                 msg = redact_dsn(str(exc))
+                self.journal.append_access_event(
+                    agent_id=aid,
+                    connector=self.connector.dialect,
+                    run_id=rid,
+                    operation=analysis.operation.value,
+                    resources=resources,
+                    decision="DENY",
+                    reason_codes=["READ_EXECUTION_ERROR"],
+                    summary=msg,
+                )
                 return ExecutionResult(
                     status="ERROR",
                     run_id=rid,
+                    agent_id=aid,
                     operation=analysis.operation,
                     risk=analysis.risk,
                     reversibility=analysis.reversibility,
@@ -98,14 +127,110 @@ class CtrlZEngine:
                     reasons=[msg],
                 )
 
+            row_count = len(rows)
+            max_q, max_run = self.policy_evaluator.effective_read_limits(aid)
+            if max_q is not None and row_count > max_q:
+                msg = f"Read query returned {row_count} row(s), exceeding max_read_rows ({max_q}) for agent '{aid}'."
+                self.journal.append_access_event(
+                    agent_id=aid,
+                    connector=self.connector.dialect,
+                    run_id=rid,
+                    operation=analysis.operation.value,
+                    resources=resources,
+                    decision="DENY",
+                    row_count=row_count,
+                    reason_codes=["READ_ROW_LIMIT_EXCEEDED"],
+                    summary=msg,
+                )
+                return ExecutionResult(
+                    status="DENIED",
+                    run_id=rid,
+                    agent_id=aid,
+                    operation=analysis.operation,
+                    risk=analysis.risk,
+                    reversibility=analysis.reversibility,
+                    rows=[],
+                    row_count=0,
+                    message=msg,
+                    reasons=[msg],
+                )
+
+            if max_run is not None:
+                prior_read = self.journal.get_run_read_row_count(rid, agent_id=aid)
+                if prior_read + row_count > max_run:
+                    msg = (
+                        f"Cumulative read volume ({prior_read + row_count} rows) exceeds "
+                        f"max_read_rows_per_run ({max_run}) for agent '{aid}'."
+                    )
+                    self.journal.append_access_event(
+                        agent_id=aid,
+                        connector=self.connector.dialect,
+                        run_id=rid,
+                        operation=analysis.operation.value,
+                        resources=resources,
+                        decision="DENY",
+                        row_count=row_count,
+                        reason_codes=["RUN_READ_LIMIT_EXCEEDED"],
+                        summary=msg,
+                    )
+                    return ExecutionResult(
+                        status="DENIED",
+                        run_id=rid,
+                        agent_id=aid,
+                        operation=analysis.operation,
+                        risk=analysis.risk,
+                        reversibility=analysis.reversibility,
+                        rows=[],
+                        row_count=0,
+                        message=msg,
+                        reasons=[msg],
+                    )
+
+            masked_cols = self.policy_evaluator.effective_masked_columns(aid)
+            safe_rows, redacted_cols = mask_rows(rows, masked_cols, analysis.column_aliases)
+            self.journal.append_access_event(
+                agent_id=aid,
+                connector=self.connector.dialect,
+                run_id=rid,
+                operation=analysis.operation.value,
+                resources=resources,
+                decision="ALLOW",
+                row_count=row_count,
+                masked_fields=redacted_cols,
+                summary=f"Read {row_count} row(s) from {', '.join(resources) or 'query'}.",
+            )
+            return ExecutionResult(
+                status="READ_OK",
+                run_id=rid,
+                agent_id=aid,
+                operation=analysis.operation,
+                risk=analysis.risk,
+                reversibility=analysis.reversibility,
+                rows=safe_rows,
+                row_count=row_count,
+                masked_columns=redacted_cols,
+                message=f"Returned {row_count} row(s)." + (f" Masked: {', '.join(redacted_cols)}." if redacted_cols else ""),
+            )
+
         # Mutating statement: always simulate first inside a rolled-back transaction
         try:
             sim_changes, tables_affected = self.connector.dry_run_mutation(analysis, self.policy)
         except Exception as exc:
             msg = redact_dsn(str(exc))
+            self.journal.append_access_event(
+                agent_id=aid,
+                connector=self.connector.dialect,
+                run_id=rid,
+                operation=analysis.operation.value,
+                resources=resources,
+                decision="DENY",
+                reason_codes=["DRY_RUN_ERROR"],
+                summary=msg,
+            )
             return ExecutionResult(
                 status="DENIED",
                 run_id=rid,
+                agent_id=aid,
                 operation=analysis.operation,
                 risk=analysis.risk,
                 reversibility=analysis.reversibility,
@@ -139,6 +264,7 @@ class CtrlZEngine:
             return ExecutionResult(
                 status="DRY_RUN_ONLY",
                 run_id=rid,
+                agent_id=aid,
                 operation=analysis.operation,
                 risk=analysis.risk,
                 reversibility=analysis.reversibility,
@@ -153,9 +279,20 @@ class CtrlZEngine:
         if approve_token is not None:
             ok, msg, _tok_row = self.journal.consume_plan_token(approve_token, expected_sql=sql)
             if not ok:
+                self.journal.append_access_event(
+                    agent_id=aid,
+                    connector=self.connector.dialect,
+                    run_id=rid,
+                    operation=analysis.operation.value,
+                    resources=tables_affected or resources,
+                    decision="DENY",
+                    reason_codes=["INVALID_APPROVAL_TOKEN"],
+                    summary=msg,
+                )
                 return ExecutionResult(
                     status="DENIED",
                     run_id=rid,
+                    agent_id=aid,
                     operation=analysis.operation,
                     risk=analysis.risk,
                     reversibility=analysis.reversibility,
@@ -169,16 +306,29 @@ class CtrlZEngine:
         plan.policy_decision = post_decision
 
         if post_decision.action == PolicyAction.DENY.value:
+            msg = "; ".join(post_decision.reasons)
+            self.journal.append_access_event(
+                agent_id=aid,
+                connector=self.connector.dialect,
+                run_id=rid,
+                operation=analysis.operation.value,
+                resources=tables_affected or resources,
+                decision="DENY",
+                row_count=len(sim_changes),
+                reason_codes=post_decision.reason_codes,
+                summary=msg,
+            )
             return ExecutionResult(
                 status="DENIED",
                 run_id=rid,
+                agent_id=aid,
                 operation=analysis.operation,
                 risk=analysis.risk,
                 reversibility=analysis.reversibility,
                 affected_rows=len(sim_changes),
                 cascade_rows=cascade_count,
                 plan=plan,
-                message="; ".join(post_decision.reasons),
+                message=msg,
                 reasons=post_decision.reasons,
             )
 
@@ -192,9 +342,21 @@ class CtrlZEngine:
             plan.requires_approval = True
             plan.plan_token = token
             plan.expires_at = exp
+            self.journal.append_access_event(
+                agent_id=aid,
+                connector=self.connector.dialect,
+                run_id=rid,
+                operation=analysis.operation.value,
+                resources=tables_affected or resources,
+                decision="REQUIRE_APPROVAL",
+                row_count=len(sim_changes),
+                reason_codes=post_decision.reason_codes,
+                summary=f"Paused {analysis.operation.value} on {', '.join(tables_affected or resources)} ({len(sim_changes)} rows) for human approval.",
+            )
             return ExecutionResult(
                 status="NEEDS_APPROVAL",
                 run_id=rid,
+                agent_id=aid,
                 operation=analysis.operation,
                 risk=analysis.risk,
                 reversibility=analysis.reversibility,
@@ -214,6 +376,7 @@ class CtrlZEngine:
             return ExecutionResult(
                 status="ERROR",
                 run_id=rid,
+                agent_id=aid,
                 operation=analysis.operation,
                 risk=analysis.risk,
                 reversibility=analysis.reversibility,
@@ -230,9 +393,20 @@ class CtrlZEngine:
             target_table=analysis.target_table,
             changes=real_changes,
         )
+        self.journal.append_access_event(
+            agent_id=aid,
+            connector=self.connector.dialect,
+            run_id=rid,
+            operation=record.operation,
+            resources=tables_affected or resources,
+            decision="ALLOW",
+            row_count=record.affected_rows,
+            summary=f"Executed {record.operation} on {record.target_table or 'table'} ({record.affected_rows} row(s), action_id={record.action_id}).",
+        )
         return ExecutionResult(
             status="EXECUTED",
             run_id=rid,
+            agent_id=aid,
             action_id=record.action_id,
             operation=analysis.operation,
             risk=analysis.risk,
@@ -244,19 +418,26 @@ class CtrlZEngine:
             rollback_command=f"ctrlz undo {record.action_id}",
         )
 
-    def approve(self, plan_token: str) -> ExecutionResult:
+    def approve(self, plan_token: str, *, agent_id: str | None = None) -> ExecutionResult:
         row = self.journal.peek_plan_token(plan_token)
         if row is None:
             return ExecutionResult(
                 status="DENIED",
                 run_id="unknown",
+                agent_id=self._resolve_agent_id(agent_id),
                 operation=SQLOperation.UNKNOWN,
                 risk=self.analyzer.analyze("").risk,
                 reversibility=self.analyzer.analyze("").reversibility,
                 message="Unknown plan approval token.",
                 reasons=["Unknown plan approval token."],
             )
-        return self.execute(row["sql_text"], run_id=row["run_id"], approve_token=plan_token, force_dry_run=False)
+        return self.execute(
+            row["sql_text"],
+            run_id=row["run_id"],
+            agent_id=agent_id,
+            approve_token=plan_token,
+            force_dry_run=False,
+        )
 
     def reject_plan(self, plan_token: str) -> dict[str, str]:
         """Explicitly reject a pending dry-run approval token so it can never be executed."""
@@ -271,7 +452,10 @@ class CtrlZEngine:
         self,
         action_id: str,
         conflict_policy: ConflictPolicy = ConflictPolicy.ABORT,
+        *,
+        agent_id: str | None = None,
     ) -> RollbackResult:
+        aid = self._resolve_agent_id(agent_id)
         rec = self.journal.get_action(action_id)
         if rec is None:
             return RollbackResult(
@@ -330,6 +514,16 @@ class CtrlZEngine:
             message=summary,
         )
         self.journal.record_rollback(res)
+        self.journal.append_access_event(
+            agent_id=aid,
+            connector=self.connector.dialect,
+            run_id=rec.run_id,
+            operation="UNDO",
+            resources=[rec.target_table] if rec.target_table else [],
+            decision="ROLLBACK",
+            row_count=restored,
+            summary=summary,
+        )
         return res
 
     def _undo_actions_lifo(
@@ -338,6 +532,8 @@ class CtrlZEngine:
         actions: list,
         conflict_policy: ConflictPolicy,
         scope_label: str,
+        *,
+        agent_id: str | None = None,
     ) -> RollbackResult:
         if not actions:
             return RollbackResult(
@@ -354,7 +550,7 @@ class CtrlZEngine:
         summaries: list[str] = []
 
         for act in reversed(actions):
-            step_res = self.undo_action(act.action_id, conflict_policy=conflict_policy)
+            step_res = self.undo_action(act.action_id, conflict_policy=conflict_policy, agent_id=agent_id)
             done_ids.append(act.action_id)
             if step_res.status == "ABORTED_CONFLICT":
                 return RollbackResult(
@@ -390,15 +586,25 @@ class CtrlZEngine:
         self,
         run_id: str,
         conflict_policy: ConflictPolicy = ConflictPolicy.ABORT,
+        *,
+        agent_id: str | None = None,
     ) -> RollbackResult:
         actions = self.journal.get_run_actions(run_id, include_rolled_back=False)
-        return self._undo_actions_lifo(run_id, actions, conflict_policy, f"run '{run_id}'")
+        return self._undo_actions_lifo(run_id, actions, conflict_policy, f"run '{run_id}'", agent_id=agent_id)
 
     def rewind_to(
         self,
         run_id: str,
         step_seq: int,
         conflict_policy: ConflictPolicy = ConflictPolicy.ABORT,
+        *,
+        agent_id: str | None = None,
     ) -> RollbackResult:
         actions = [a for a in self.journal.get_run_actions(run_id, include_rolled_back=False) if a.seq > step_seq]
-        return self._undo_actions_lifo(run_id, actions, conflict_policy, f"run '{run_id}' after seq={step_seq}")
+        return self._undo_actions_lifo(
+            run_id,
+            actions,
+            conflict_policy,
+            f"run '{run_id}' after seq={step_seq}",
+            agent_id=agent_id,
+        )

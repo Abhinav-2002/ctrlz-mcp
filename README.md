@@ -4,8 +4,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-green.svg)](LICENSE)
 [![Tests](https://img.shields.io/badge/tests-28_passed_%7C_PG16_suite_included-15803d.svg)](tests/)
 
-> **Transactional Dry-Run, SQL AST Firewall & 1-Click Rollback ("Ctrl+Z") Middleware for AI Agents.**  
-> Self-hosted, VPC-first safety layer for your **existing** **PostgreSQL**, **SQLite**, **MCP**, **Stripe**, and **HubSpot** workflows—with zero database migration and zero third-party credential sharing.
+> **Transactional Dry-Run, Per-Agent Read Scoping, SQL AST Firewall & 1-Click Rollback ("Ctrl+Z") Middleware for AI Agents.**  
+> Self-hosted, VPC-first safety & compliance layer for your **existing** **PostgreSQL**, **SQLite**, **MCP**, **Salesforce**, **Stripe**, and **HubSpot** workflows—with zero database migration and zero third-party credential sharing.
 
 ![CtrlZ Live Control Plane Demo](assets/ctrlz-demo.gif)
 
@@ -82,7 +82,9 @@ ctrlz init --dialect postgres --dsn "postgresql://user:pass@localhost:5432/mydb"
 - **Zero-Side-Effect Dry-Run + Single-Use HMAC Tokens:** Simulates writes inside `ROLLBACK` (SQLite) or `SAVEPOINT` (PostgreSQL), counts FK-cascaded descendants before any commit, and pauses above `max_rows_auto_approve` with `Approve & run` / `Reject` controls.
 - **Atomic Snapshot + Conflict-Safe LIFO Undo (`Ctrl+Z`):** Snapshots rows inside `BEGIN IMMEDIATE` / `SELECT ... FOR UPDATE`, restores deletions **Parent -> Child** (`OVERRIDING SYSTEM VALUE` for Postgres `GENERATED ALWAYS AS IDENTITY`), excludes generated columns, reverses PK-mutating updates cleanly, handles self-referential FKs, and verifies live SHA-256 hashes against interleaved human edits (`ABORT`, `SKIP_CONFLICTS`, `FORCE`).
 - **Tamper-Evident Isolated WAL Journal:** Stored outside the target database with SHA-256 chaining (`prev_hash -> entry_hash` + `sql_sha256` verification via `ctrlz verify-journal`).
-- **Unified SQL + SaaS Compensation:** `StripeConnector` and `HubSpotConnector` plug into `SaasCtrlZEngine` with the exact same reversibility classification, dry-run diffs, HMAC approval tokens, idempotency keys, and hash-chained audit journal.
+- **Per-Agent Read Scoping & PII Masking (Prompt-Injection DLP):** Stops poisoned-ticket exfiltration (*ForcedLeak / SalesBleed* class attacks) with per-agent table/sObject allowlists (`AgentScopePolicy`), `denied_columns` (including `SELECT *` & `WHERE` inference checks), expression-aware `masked_columns` (catches `SELECT email AS e`), and per-query + cumulative per-run read row circuit breakers (`max_read_rows`, `max_read_rows_per_run`).
+- **Shadow-MCP Agent-to-Connector Inventory & Auditor-Ready Exports:** Hash-chained `access_events` record every read, write, block, approval, and rollback per `(agent_id, connector)` (`ctrlz inventory`, `/api/inventory`), and `ctrlz export-audit --format html|csv|json` generates a self-contained printable report with a SHA-256 verification certificate, XSS escaping, and CSV formula-injection neutralization.
+- **Unified SQL + SaaS Compensation:** `SalesforceConnector`, `StripeConnector`, and `HubSpotConnector` plug into `SaasCtrlZEngine` with the exact same read scoping, reversibility classification, dry-run diffs, HMAC approval tokens, optimistic SHA-256 conflict detection, and hash-chained audit journal.
 
 ---
 

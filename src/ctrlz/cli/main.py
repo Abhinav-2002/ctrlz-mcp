@@ -13,6 +13,7 @@ import uvicorn
 
 from ..connectors.postgres import PostgresConnector
 from ..connectors.sqlite import SQLiteConnector
+from ..core.compliance import export_audit_report
 from ..core.journal import AuditJournal
 from ..core.policy import PolicyConfig
 from ..core.types import ConflictPolicy
@@ -234,22 +235,40 @@ def ui(dialect: str, dsn: str, journal: str, policy_path: str | None, host: str,
 @cli.command()
 @_target_options
 @click.option("--run-id", default=None)
+@click.option("--agent-id", default=None, envvar="CTRLZ_AGENT_ID", help="Agent identity for read scoping and connector inventory.")
 @click.argument("sql")
-def query(dialect: str, dsn: str, journal: str, policy_path: str | None, run_id: str | None, sql: str) -> None:
-    """Execute a SQL statement through CtrlZ safety & snapshot middleware."""
+def query(
+    dialect: str,
+    dsn: str,
+    journal: str,
+    policy_path: str | None,
+    run_id: str | None,
+    agent_id: str | None,
+    sql: str,
+) -> None:
+    """Execute a SQL statement through CtrlZ safety, read-scope & snapshot middleware."""
     engine = _make_engine(dialect, dsn, journal, policy_path)
-    res = engine.execute(sql, run_id=run_id)
+    res = engine.execute(sql, run_id=run_id, agent_id=agent_id)
     click.echo(res.model_dump_json(indent=2))
 
 
 @cli.command()
 @_target_options
 @click.option("--run-id", default=None)
+@click.option("--agent-id", default=None, envvar="CTRLZ_AGENT_ID", help="Agent identity for scope checks and audit attribution.")
 @click.argument("sql")
-def plan(dialect: str, dsn: str, journal: str, policy_path: str | None, run_id: str | None, sql: str) -> None:
+def plan(
+    dialect: str,
+    dsn: str,
+    journal: str,
+    policy_path: str | None,
+    run_id: str | None,
+    agent_id: str | None,
+    sql: str,
+) -> None:
     """Dry-run a SQL mutation and generate a single-use approval token."""
     engine = _make_engine(dialect, dsn, journal, policy_path)
-    res = engine.execute(sql, run_id=run_id, force_dry_run=True)
+    res = engine.execute(sql, run_id=run_id, agent_id=agent_id, force_dry_run=True)
     click.echo(res.model_dump_json(indent=2))
 
 
@@ -305,6 +324,30 @@ def verify_journal(journal: str) -> None:
     click.echo(json.dumps({"integrity_ok": ok, "errors": errs}, indent=2))
     if not ok:
         raise SystemExit(1)
+
+
+@cli.command()
+@click.option("--journal", default=".ctrlz/journal.db", envvar="CTRLZ_JOURNAL")
+def inventory(journal: str) -> None:
+    """Show which agents hit which database/SaaS connectors (Shadow-MCP visibility)."""
+    j = AuditJournal(journal)
+    rows = [entry.model_dump() for entry in j.get_connector_inventory()]
+    click.echo(json.dumps({"connector_inventory": rows}, indent=2))
+
+
+@cli.command(name="export-audit")
+@click.option("--journal", default=".ctrlz/journal.db", envvar="CTRLZ_JOURNAL")
+@click.option("--format", "fmt", default="html", type=click.Choice(["html", "csv", "json"]))
+@click.option("--out", "out_path", default=None, help="Output file path (prints to stdout when omitted).")
+@click.option("--org", "organization", default="Self-Hosted Organization", help="Organization name printed on report header.")
+def export_audit(journal: str, fmt: str, out_path: str | None, organization: str) -> None:
+    """Export an auditor-ready compliance report (HTML printable to PDF, CSV, or JSON)."""
+    j = AuditJournal(journal)
+    content = export_audit_report(j, fmt=fmt, output_path=out_path, organization=organization)  # type: ignore[arg-type]
+    if out_path:
+        click.echo(f"Exported auditor-ready {fmt.upper()} report to {Path(out_path).resolve()}")
+    else:
+        click.echo(content)
 
 
 @cli.command()

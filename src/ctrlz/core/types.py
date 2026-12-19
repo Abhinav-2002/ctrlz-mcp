@@ -88,6 +88,9 @@ class SQLAnalysis(BaseModel):
     target_schema: str | None = None
     where_sql: str | None = None
     referenced_tables: list[str] = Field(default_factory=list)
+    referenced_columns: list[str] = Field(default_factory=list)
+    column_aliases: dict[str, str] = Field(default_factory=dict)
+    has_wildcard_select: bool = False
     is_multi_statement: bool = False
     has_mutating_cte: bool = False
     unbounded_write: bool = False
@@ -134,12 +137,14 @@ class DryRunPlan(BaseModel):
 class ExecutionResult(BaseModel):
     status: str  # EXECUTED | READ_OK | NEEDS_APPROVAL | DENIED | DRY_RUN_ONLY | ERROR
     run_id: str
+    agent_id: str | None = None
     action_id: str | None = None
     operation: SQLOperation
     risk: RiskLevel
     reversibility: ReversibilityClass
     rows: list[dict[str, Any]] | None = None
     row_count: int = 0
+    masked_columns: list[str] = Field(default_factory=list)
     affected_rows: int = 0
     cascade_rows: int = 0
     plan: DryRunPlan | None = None
@@ -208,3 +213,35 @@ class PendingPlanRecord(BaseModel):
     expires_at: str
     status: str  # PENDING | APPROVED | REJECTED | EXPIRED
     plan: DryRunPlan
+
+
+class AccessEventRecord(BaseModel):
+    seq: int
+    event_id: str
+    created_at: str
+    agent_id: str
+    connector: str
+    run_id: str
+    operation: str
+    resources: list[str] = Field(default_factory=list)
+    decision: str  # ALLOW | DENY | REQUIRE_APPROVAL | ROLLBACK
+    row_count: int = 0
+    masked_fields: list[str] = Field(default_factory=list)
+    reason_codes: list[str] = Field(default_factory=list)
+    summary: str = ""
+    prev_hash: str = ""
+    entry_hash: str = ""
+
+
+class ConnectorInventoryEntry(BaseModel):
+    agent_id: str
+    connector: str
+    first_seen: str
+    last_seen: str
+    read_count: int = 0
+    write_count: int = 0
+    denied_count: int = 0
+    approval_count: int = 0
+    rollback_count: int = 0
+    total_rows_read: int = 0
+    resources: list[str] = Field(default_factory=list)

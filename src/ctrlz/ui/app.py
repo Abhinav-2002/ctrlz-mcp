@@ -6,10 +6,11 @@ import json
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from .. import __version__
+from ..core.compliance import build_audit_bundle, export_audit_report
 from ..core.types import ConflictPolicy
 from ..engine.orchestrator import CtrlZEngine
 
@@ -537,6 +538,7 @@ _DASHBOARD_HTML = """<!doctype html>
         <option value="SKIP_CONFLICTS">If human edited: Skip those rows</option>
         <option value="FORCE">If human edited: Force restore</option>
       </select>
+      <a href="/api/audit-export?format=html" target="_blank" style="text-decoration:none;border:1px solid var(--border-strong);background:var(--card);color:var(--ink);padding:6px 11px;border-radius:8px;font-size:13px;font-weight:500;">Audit Report</a>
       <button data-action="refresh">Refresh</button>
     </div>
   </div>
@@ -1146,6 +1148,26 @@ def create_app(engine: CtrlZEngine) -> FastAPI:
     def verify_journal():
         ok, errors = engine.journal.verify_integrity()
         return {"ok": ok, "errors": errors}
+
+    @app.get("/api/inventory")
+    def connector_inventory(limit: int = 200):
+        return {
+            "inventory": [e.model_dump() for e in engine.journal.get_connector_inventory()],
+            "access_events": [e.model_dump() for e in engine.journal.list_access_events(limit=limit)],
+        }
+
+    @app.get("/api/audit-export")
+    def audit_export(format: Literal["html", "csv", "json"] = "html", org: str = "Self-Hosted Organization"):
+        if format == "json":
+            return JSONResponse(content=build_audit_bundle(engine.journal, organization=org))
+        content = export_audit_report(engine.journal, fmt=format, organization=org)
+        if format == "csv":
+            return Response(
+                content=content,
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": 'attachment; filename="ctrlz-audit-report.csv"'},
+            )
+        return HTMLResponse(content=content)
 
     @app.get("/api/tables")
     def list_tables():

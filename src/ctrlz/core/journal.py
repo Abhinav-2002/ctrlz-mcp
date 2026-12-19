@@ -13,7 +13,17 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .types import ActionRecord, ConflictPolicy, DryRunPlan, PendingPlanRecord, RollbackResult, RowChange, RunSummary
+from .types import (
+    AccessEventRecord,
+    ActionRecord,
+    ConflictPolicy,
+    ConnectorInventoryEntry,
+    DryRunPlan,
+    PendingPlanRecord,
+    RollbackResult,
+    RowChange,
+    RunSummary,
+)
 
 
 def _utcnow() -> dt.datetime:
@@ -105,6 +115,25 @@ class AuditJournal:
                         conflicts_json TEXT NOT NULL,
                         rewind_summary TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS access_events (
+                        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL UNIQUE,
+                        created_at TEXT NOT NULL,
+                        agent_id TEXT NOT NULL,
+                        connector TEXT NOT NULL,
+                        run_id TEXT NOT NULL,
+                        operation TEXT NOT NULL,
+                        resources_json TEXT NOT NULL,
+                        decision TEXT NOT NULL,
+                        row_count INTEGER NOT NULL DEFAULT 0,
+                        masked_fields_json TEXT NOT NULL,
+                        reason_codes_json TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        prev_hash TEXT NOT NULL,
+                        entry_hash TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_access_events_agent_conn ON access_events(agent_id, connector);
+                    CREATE INDEX IF NOT EXISTS idx_access_events_run ON access_events(run_id);
                     """
                 )
                 pt_cols = {r["name"] for r in conn.execute("PRAGMA table_info(plan_tokens)").fetchall()}
@@ -527,8 +556,326 @@ class AuditJournal:
             finally:
                 conn.close()
 
+    @staticmethod
+    def _compute_access_event_hash(
+        prev_hash: str,
+        event_id: str,
+        created_at: str,
+        agent_id: str,
+        connector: str,
+        run_id: str,
+        operation: str,
+        resources_json: str,
+        decision: str,
+        row_count: int,
+        masked_fields_json: str,
+        reason_codes_json: str,
+        summary: str,
+    ) -> str:
+        payload = json.dumps(
+            {
+                "prev_hash": prev_hash,
+                "event_id": event_id,
+                "created_at": created_at,
+                "agent_id": agent_id,
+                "connector": connector,
+                "run_id": run_id,
+                "operation": operation,
+                "resources_json": resources_json,
+                "decision": decision,
+                "row_count": row_count,
+                "masked_fields_json": masked_fields_json,
+                "reason_codes_json": reason_codes_json,
+                "summary": summary,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def append_access_event(
+        self,
+        *,
+        agent_id: str,
+        connector: str,
+        run_id: str,
+        operation: str,
+        resources: list[str] | None = None,
+        decision: str = "ALLOW",
+        row_count: int = 0,
+        masked_fields: list[str] | None = None,
+        reason_codes: list[str] | None = None,
+        summary: str = "",
+    ) -> AccessEventRecord:
+        event_id = f"evt_{uuid.uuid4().hex[:14]}"
+        now = _iso()
+        res_list = sorted({r for r in (resources or []) if r})
+        mask_list = sorted({m for m in (masked_fields or []) if m})
+        code_list = list(dict.fromkeys(c for c in (reason_codes or []) if c))
+        res_json = json.dumps(res_list, sort_keys=True)
+        mask_json = json.dumps(mask_list, sort_keys=True)
+        code_json = json.dumps(code_list)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                last = conn.execute("SELECT entry_hash FROM access_events ORDER BY seq DESC LIMIT 1").fetchone()
+                prev_hash = last["entry_hash"] if last else "GENESIS"
+                entry_hash = self._compute_access_event_hash(
+                    prev_hash,
+                    event_id,
+                    now,
+                    agent_id,
+                    connector,
+                    run_id,
+                    operation,
+                    res_json,
+                    decision,
+                    int(row_count),
+                    mask_json,
+                    code_json,
+                    summary,
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO access_events(
+                        event_id, created_at, agent_id, connector, run_id, operation,
+                        resources_json, decision, row_count, masked_fields_json,
+                        reason_codes_json, summary, prev_hash, entry_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id,
+                        now,
+                        agent_id,
+                        connector,
+                        run_id,
+                        operation,
+                        res_json,
+                        decision,
+                        int(row_count),
+                        mask_json,
+                        code_json,
+                        summary,
+                        prev_hash,
+                        entry_hash,
+                    ),
+                )
+                seq = int(cur.lastrowid or 0)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        return AccessEventRecord(
+            seq=seq,
+            event_id=event_id,
+            created_at=now,
+            agent_id=agent_id,
+            connector=connector,
+            run_id=run_id,
+            operation=operation,
+            resources=res_list,
+            decision=decision,
+            row_count=int(row_count),
+            masked_fields=mask_list,
+            reason_codes=code_list,
+            summary=summary,
+            prev_hash=prev_hash,
+            entry_hash=entry_hash,
+        )
+
+    def get_run_read_row_count(self, run_id: str, agent_id: str | None = None) -> int:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if agent_id:
+                    row = conn.execute(
+                        """
+                        SELECT COALESCE(SUM(row_count), 0) AS total
+                        FROM access_events
+                        WHERE run_id = ? AND agent_id = ? AND decision = 'ALLOW'
+                          AND (operation = 'SELECT' OR operation = 'READ' OR operation LIKE '%.get_%' OR operation LIKE '%.query_%' OR operation LIKE '%.list_%')
+                        """,
+                        (run_id, agent_id),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        """
+                        SELECT COALESCE(SUM(row_count), 0) AS total
+                        FROM access_events
+                        WHERE run_id = ? AND decision = 'ALLOW'
+                          AND (operation = 'SELECT' OR operation = 'READ' OR operation LIKE '%.get_%' OR operation LIKE '%.query_%' OR operation LIKE '%.list_%')
+                        """,
+                        (run_id,),
+                    ).fetchone()
+                return int(row["total"]) if row else 0
+            finally:
+                conn.close()
+
+    def list_access_events(
+        self,
+        *,
+        limit: int = 500,
+        agent_id: str | None = None,
+        connector: str | None = None,
+        decision: str | None = None,
+    ) -> list[AccessEventRecord]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if agent_id:
+            clauses.append("agent_id = ?")
+            params.append(agent_id)
+        if connector:
+            clauses.append("connector = ?")
+            params.append(connector)
+        if decision:
+            clauses.append("decision = ?")
+            params.append(decision)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(limit)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"SELECT * FROM access_events {where} ORDER BY seq DESC LIMIT ?",
+                    params,
+                ).fetchall()
+            finally:
+                conn.close()
+        return [
+            AccessEventRecord(
+                seq=r["seq"],
+                event_id=r["event_id"],
+                created_at=r["created_at"],
+                agent_id=r["agent_id"],
+                connector=r["connector"],
+                run_id=r["run_id"],
+                operation=r["operation"],
+                resources=json.loads(r["resources_json"]),
+                decision=r["decision"],
+                row_count=r["row_count"],
+                masked_fields=json.loads(r["masked_fields_json"]),
+                reason_codes=json.loads(r["reason_codes_json"]),
+                summary=r["summary"],
+                prev_hash=r["prev_hash"],
+                entry_hash=r["entry_hash"],
+            )
+            for r in rows
+        ]
+
+    def get_connector_inventory(self) -> list[ConnectorInventoryEntry]:
+        """Aggregate every observed (agent_id, connector) pair for Shadow-MCP & compliance inventory."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM access_events ORDER BY seq ASC").fetchall()
+            finally:
+                conn.close()
+        buckets: dict[tuple[str, str], dict[str, Any]] = {}
+        for r in rows:
+            key = (r["agent_id"], r["connector"])
+            b = buckets.get(key)
+            if b is None:
+                b = {
+                    "agent_id": r["agent_id"],
+                    "connector": r["connector"],
+                    "first_seen": r["created_at"],
+                    "last_seen": r["created_at"],
+                    "read_count": 0,
+                    "write_count": 0,
+                    "denied_count": 0,
+                    "approval_count": 0,
+                    "rollback_count": 0,
+                    "total_rows_read": 0,
+                    "resources": set(),
+                }
+                buckets[key] = b
+            b["last_seen"] = r["created_at"]
+            for res in json.loads(r["resources_json"]):
+                b["resources"].add(res)
+            op = r["operation"]
+            dec = r["decision"]
+            is_read = op in {"SELECT", "EXPLAIN", "READ"} or any(
+                tag in op.lower() for tag in (".get_", ".query_", ".list_", ".read_")
+            )
+            if dec == "DENY":
+                b["denied_count"] += 1
+            elif dec == "REQUIRE_APPROVAL":
+                b["approval_count"] += 1
+            elif dec == "ROLLBACK":
+                b["rollback_count"] += 1
+            elif dec == "ALLOW":
+                if is_read:
+                    b["read_count"] += 1
+                    b["total_rows_read"] += int(r["row_count"])
+                else:
+                    b["write_count"] += 1
+        return [
+            ConnectorInventoryEntry(
+                agent_id=v["agent_id"],
+                connector=v["connector"],
+                first_seen=v["first_seen"],
+                last_seen=v["last_seen"],
+                read_count=v["read_count"],
+                write_count=v["write_count"],
+                denied_count=v["denied_count"],
+                approval_count=v["approval_count"],
+                rollback_count=v["rollback_count"],
+                total_rows_read=v["total_rows_read"],
+                resources=sorted(v["resources"]),
+            )
+            for v in sorted(buckets.values(), key=lambda x: (x["agent_id"], x["connector"]))
+        ]
+
+    def list_all_actions(self, limit: int = 500) -> list[ActionRecord]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM actions ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
+            finally:
+                conn.close()
+        return [self._row_to_action(r) for r in rows]
+
+    def list_rollbacks(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM rollbacks ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "rollback_id": r["rollback_id"],
+                "created_at": r["created_at"],
+                "run_id": r["run_id"],
+                "action_ids": json.loads(r["action_ids_json"]),
+                "conflict_policy": r["conflict_policy"],
+                "status": r["status"],
+                "restored_rows": r["restored_rows"],
+                "skipped_rows": r["skipped_rows"],
+                "conflicts": json.loads(r["conflicts_json"]),
+                "rewind_summary": r["rewind_summary"],
+            }
+            for r in rows
+        ]
+
+    def get_chain_heads(self) -> dict[str, str]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                a = conn.execute("SELECT entry_hash FROM actions ORDER BY seq DESC LIMIT 1").fetchone()
+                e = conn.execute("SELECT entry_hash FROM access_events ORDER BY seq DESC LIMIT 1").fetchone()
+                return {
+                    "actions_head": a["entry_hash"] if a else "GENESIS",
+                    "access_events_head": e["entry_hash"] if e else "GENESIS",
+                }
+            finally:
+                conn.close()
+
     def verify_integrity(self) -> tuple[bool, list[str]]:
-        """Recompute the SHA-256 hash chain across every action record from GENESIS."""
+        """Recompute the SHA-256 hash chains across every action and access_event record from GENESIS."""
         errors: list[str] = []
         with self._lock:
             conn = self._connect()
@@ -558,6 +905,34 @@ class AuditJournal:
                             f"seq={r['seq']} ({r['action_id']}): entry_hash tampered/corrupted"
                         )
                     expected_prev = r["entry_hash"]
+
+                ev_rows = conn.execute("SELECT * FROM access_events ORDER BY seq ASC").fetchall()
+                ev_prev = "GENESIS"
+                for r in ev_rows:
+                    if r["prev_hash"] != ev_prev:
+                        errors.append(
+                            f"access_event seq={r['seq']} ({r['event_id']}): prev_hash mismatch"
+                        )
+                    recomputed_ev = self._compute_access_event_hash(
+                        r["prev_hash"],
+                        r["event_id"],
+                        r["created_at"],
+                        r["agent_id"],
+                        r["connector"],
+                        r["run_id"],
+                        r["operation"],
+                        r["resources_json"],
+                        r["decision"],
+                        int(r["row_count"]),
+                        r["masked_fields_json"],
+                        r["reason_codes_json"],
+                        r["summary"],
+                    )
+                    if r["entry_hash"] != recomputed_ev:
+                        errors.append(
+                            f"access_event seq={r['seq']} ({r['event_id']}): entry_hash tampered/corrupted"
+                        )
+                    ev_prev = r["entry_hash"]
             finally:
                 conn.close()
         return len(errors) == 0, errors
