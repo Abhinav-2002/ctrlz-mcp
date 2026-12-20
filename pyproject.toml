@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ctrlz-mcp"
-version = "0.1.0"
-description = "Self-hosted Transactional Dry-Run, Snapshot & Rollback Engine ('Ctrl+Z') for AI Agents over MCP, CLI, and Python SDK"
+version = "0.2.0"
+description = "Self-hosted Transactional Dry-Run, Per-Agent Read Scoping, SQL Firewall & 1-Click Rollback Engine ('Ctrl+Z') for AI Agents over MCP, CLI, and Python SDK"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
