@@ -51,10 +51,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     @mcp.tool(
         annotations=ToolAnnotations(
             title="Inspect Database Schema",
-            read_only_hint=True,
-            destructive_hint=False,
-            idempotent_hint=True,
-            open_world_hint=False,
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         )
     )
     def db_schema() -> str:
@@ -68,10 +68,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     @mcp.tool(
         annotations=ToolAnnotations(
             title="Execute Guarded SQL Query",
-            read_only_hint=False,
-            destructive_hint=True,
-            idempotent_hint=False,
-            open_world_hint=False,
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
         )
     )
     def db_query(
@@ -92,10 +92,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     @mcp.tool(
         annotations=ToolAnnotations(
             title="Dry-Run SQL Mutation Plan",
-            read_only_hint=True,
-            destructive_hint=False,
-            idempotent_hint=True,
-            open_world_hint=False,
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         )
     )
     def db_plan(
@@ -110,10 +110,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     @mcp.tool(
         annotations=ToolAnnotations(
             title="Approve Dry-Run Plan Token",
-            read_only_hint=False,
-            destructive_hint=True,
-            idempotent_hint=False,
-            open_world_hint=False,
+            readOnlyHint=False,
+            destructiveHint=True,
+            idempotentHint=False,
+            openWorldHint=False,
         )
     )
     def db_approve(
@@ -126,10 +126,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     @mcp.tool(
         annotations=ToolAnnotations(
             title="Undo Action or Agent Run",
-            read_only_hint=False,
-            destructive_hint=False,
-            idempotent_hint=False,
-            open_world_hint=False,
+            readOnlyHint=False,
+            destructiveHint=False,
+            idempotentHint=False,
+            openWorldHint=False,
         )
     )
     def db_undo(
@@ -153,10 +153,10 @@ def build_mcp_server(engine: CtrlZEngine, name: str = "ctrlz-db"):
     @mcp.tool(
         annotations=ToolAnnotations(
             title="Inspect Audit Journal History",
-            read_only_hint=True,
-            destructive_hint=False,
-            idempotent_hint=True,
-            open_world_hint=False,
+            readOnlyHint=True,
+            destructiveHint=False,
+            idempotentHint=True,
+            openWorldHint=False,
         )
     )
     def db_history(
